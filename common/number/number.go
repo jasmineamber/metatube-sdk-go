@@ -11,6 +11,8 @@ func Trim(s string) string {
 	if ext := path.Ext(s); len(ext) < maxExtLength {
 		s = s[:len(s)-len(ext)] // trim extension
 	}
+	s = regexp.MustCompile(`(?i)_restored.*$`).ReplaceAllString(s, "") // trim restored suffixes
+	s = regexp.MustCompile(`(?i)[-_]LTX$`).ReplaceAllString(s, "")     // trim LTX suffix
 	s = regexp.MustCompile(`(?i)([a-z\d]+[\._](?:com|net|top|xyz|tv))(?:[^a-z\d]|$)`).
 		ReplaceAllString(s, "") // trim domain
 	if ss := regexp.MustCompile(`(?i)([a-z\d]+(?:[-_][a-z\d]{2,})+)`).FindStringSubmatch(s); len(ss) > 0 {

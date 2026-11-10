@@ -194,6 +194,9 @@ func TestTrim(t *testing.T) {
 		{"hhd800.com@1fcdss00072hhb2", "1fcdss00072"},
 		{"hhd800.com@jums00150hhb", "jums00150"},
 		{"hhd800_com@1stars00642hhb", "1stars00642"},
+		{"www\\.98T.la@HMN-459_restored_LTX.strm", "HMN-459"},
+		{"www.98T.la@SSNI-324空姐鬼畜轮奸-葵司_restored_wm", "SSNI-324"},
+		{"489155.com@SNIS-449-LTX", "SNIS-449"},
 	} {
 		assert.Equal(t, unit.want, Trim(unit.orig), unit.orig)
 	}
