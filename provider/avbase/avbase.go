@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gocolly/colly/v2"
@@ -16,7 +18,6 @@ import (
 	"github.com/metatube-community/metatube-sdk-go/common/fetch"
 	"github.com/metatube-community/metatube-sdk-go/common/number"
 	"github.com/metatube-community/metatube-sdk-go/common/parser"
-	"github.com/metatube-community/metatube-sdk-go/common/singledo"
 	"github.com/metatube-community/metatube-sdk-go/model"
 	"github.com/metatube-community/metatube-sdk-go/provider"
 	"github.com/metatube-community/metatube-sdk-go/provider/duga"
@@ -45,11 +46,15 @@ const (
 	searchAPIURL = "https://www.avbase.net/_next/data/%s/works.json?q=%s"
 )
 
+const buildIDTTL = 2 * time.Hour
+
 type AVBase struct {
 	*fetch.Fetcher
 	*scraper.Scraper
-	single    *singledo.Single
-	providers map[string]provider.MovieProvider
+	buildIDMu     sync.Mutex
+	buildID       string
+	buildIDExpiry time.Time
+	providers     map[string]provider.MovieProvider
 }
 
 func New() *AVBase {
@@ -60,7 +65,6 @@ func New() *AVBase {
 			scraper.WithHeaders(map[string]string{
 				"Referer": baseURL,
 			})),
-		single: singledo.NewSingle(2 * time.Hour),
 		providers: map[string]provider.MovieProvider{
 			"duga":    duga.New(),
 			"fanza":   fanza.New(),
@@ -103,6 +107,19 @@ func (ab *AVBase) GetMovieInfoByURL(rawURL string) (info *model.MovieInfo, err e
 		return
 	}
 
+	info, err = ab.getMovieInfoByBuildID(id, rawURL, buildID)
+	if isNotFoundError(err) {
+		// The cached build id may have gone stale after an AVBase redeploy;
+		// refresh it and retry once.
+		ab.invalidateBuildID(buildID)
+		if freshBuildID, getErr := ab.GetBuildID(); getErr == nil && freshBuildID != buildID {
+			info, err = ab.getMovieInfoByBuildID(id, rawURL, freshBuildID)
+		}
+	}
+	return
+}
+
+func (ab *AVBase) getMovieInfoByBuildID(id, rawURL, buildID string) (info *model.MovieInfo, err error) {
 	c := ab.ClonedCollector()
 
 	c.OnResponse(func(r *colly.Response) {
@@ -254,6 +271,19 @@ func (ab *AVBase) SearchMovie(keyword string) (results []*model.MovieSearchResul
 		return
 	}
 
+	results, err = ab.searchMovieByBuildID(keyword, buildID)
+	if isNotFoundError(err) {
+		// The cached build id may have gone stale after an AVBase redeploy;
+		// refresh it and retry once.
+		ab.invalidateBuildID(buildID)
+		if freshBuildID, getErr := ab.GetBuildID(); getErr == nil && freshBuildID != buildID {
+			results, err = ab.searchMovieByBuildID(keyword, freshBuildID)
+		}
+	}
+	return
+}
+
+func (ab *AVBase) searchMovieByBuildID(keyword, buildID string) (results []*model.MovieSearchResult, err error) {
 	c := ab.ClonedCollector()
 
 	c.OnResponse(func(r *colly.Response) {
@@ -309,13 +339,39 @@ func (ab *AVBase) JoinPrefixID(prefix, workID string) string {
 }
 
 func (ab *AVBase) GetBuildID() (string, error) {
-	v, err, _ := ab.single.Do(func() (any, error) {
-		return ab.getBuildID()
-	})
+	ab.buildIDMu.Lock()
+	defer ab.buildIDMu.Unlock()
+
+	if ab.buildID != "" && time.Now().Before(ab.buildIDExpiry) {
+		return ab.buildID, nil
+	}
+
+	buildID, err := ab.getBuildID()
 	if err != nil {
 		return "", err
 	}
-	return v.(string), nil
+	ab.buildID = buildID
+	ab.buildIDExpiry = time.Now().Add(buildIDTTL)
+	return buildID, nil
+}
+
+// invalidateBuildID drops the cached build id if it still matches staleBuildID,
+// so the next GetBuildID call fetches a fresh one.
+func (ab *AVBase) invalidateBuildID(staleBuildID string) {
+	ab.buildIDMu.Lock()
+	defer ab.buildIDMu.Unlock()
+
+	if ab.buildID == staleBuildID {
+		ab.buildID = ""
+		ab.buildIDExpiry = time.Time{}
+	}
+}
+
+// isNotFoundError reports whether err is the HTTP 404 returned by colly.
+// AVBase's _next/data endpoint answers 404 when the build id is outdated,
+// while a query without matches still responds 200 with an empty works list.
+func isNotFoundError(err error) bool {
+	return err != nil && err.Error() == http.StatusText(http.StatusNotFound)
 }
 
 func (ab *AVBase) getBuildID() (buildID string, err error) {
@@ -328,6 +384,11 @@ func (ab *AVBase) getBuildID() (buildID string, err error) {
 	c := ab.ClonedCollector()
 
 	c.SetProxy("http://127.0.0.1:8082")
+
+	headers := http.Header{}
+	headers.Set("Accept-Language", "ja,en;q=0.9")
+	headers.Set("Referer", baseURL)
+	c.Headers = &headers
 
 	c.OnXML(`//*[@id="__NEXT_DATA__"]`, func(e *colly.XMLElement) {
 		data := struct {
