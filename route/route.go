@@ -33,6 +33,9 @@ func New(app *engine.Engine, v auth.Validator) *gin.Engine {
 	// index page
 	r.GET("/", getIndex(app))
 
+	// health check
+	r.GET("/healthz", cacheNoStore(), getHealth())
+
 	system := r.Group("/v1", cacheNoStore())
 	{
 		system.GET("/modules", getModules())
@@ -117,6 +120,14 @@ func getIndex(app *engine.Engine) gin.HandlerFunc {
 	}
 }
 
+func getHealth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.JSON(http.StatusOK, &responseMessage{
+			Data: gin.H{"status": "ok"},
+		})
+	}
+}
+
 func getModules() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
@@ -145,8 +156,7 @@ func getProviders(app *engine.Engine) gin.HandlerFunc {
 }
 
 func abortWithError(c *gin.Context, err error) {
-	var e *errors.HTTPError
-	if goerr.As(err, &e) {
+	if e, ok := goerr.AsType[*errors.HTTPError](err); ok {
 		c.AbortWithStatusJSON(e.Code, &responseMessage{Error: e})
 		return
 	}
